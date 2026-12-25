@@ -32,3 +32,9 @@ def test_the_reviewer_sees_task_files_and_changes_but_no_keys():
     _, prompt = review("NONE", patch=f"+API_KEY={FAKE}")
     assert "fix page()" in prompt and "def page()" in prompt
     assert FAKE not in prompt
+
+
+def test_the_reviewer_checks_that_lessons_were_followed():
+    lesson = "add new functions to __all__"
+    assert lesson in review("NONE", lessons=[lesson])[1]
+    assert "earlier tasks" not in review("NONE")[1]

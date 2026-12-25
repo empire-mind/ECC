@@ -7,9 +7,10 @@ from pathlib import Path
 from deepagents import FilesystemPermission, create_deep_agent
 from deepagents.backends import CompositeBackend, FilesystemBackend
 from langchain_core.language_models import BaseChatModel
+from openai import APIStatusError
 
 from .budget import Budget
-from .graph import Worker, WorkOrder
+from .graph import ModelFailedError, Worker, WorkOrder
 from .sandbox import GuardedSandbox
 
 DEFAULT_SKILLS = ("verification-loop",)
@@ -64,10 +65,17 @@ def deep_agent_worker(
     )
 
     def work(order: WorkOrder) -> str:
-        result = agent.invoke(
-            {"messages": [{"role": "user", "content": _brief(order)}]},
-            {"recursion_limit": step_limit, "callbacks": [budget] if budget else []},
-        )
+        try:
+            result = agent.invoke(
+                {"messages": [{"role": "user", "content": _brief(order)}]},
+                {"recursion_limit": step_limit, "callbacks": [budget] if budget else []},
+            )
+        except APIStatusError as error:
+            # 500 is how a server reports a reply it cannot parse. Anything else is an outage or a
+            # refusal, and is left to end the run so that it can be resumed.
+            if error.status_code == 500:
+                raise ModelFailedError(str(error)) from error
+            raise
         return result["messages"][-1].text
 
     return work

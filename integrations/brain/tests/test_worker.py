@@ -1,11 +1,13 @@
 from pathlib import Path
 
+import httpx
 import pytest
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage
+from openai import APIStatusError
 
 from ecc_brain.budget import Budget, BudgetSpentError
-from ecc_brain.graph import WorkOrder
+from ecc_brain.graph import ModelFailedError, WorkOrder
 from ecc_brain.sandbox import GuardedSandbox
 from ecc_brain.worker import deep_agent_worker, escalate
 from fakes import FolderSandbox
@@ -117,3 +119,17 @@ def test_shared_notes_are_marked_as_unproven(tmp_path):
     brief = model.seen[0][-1].text
     assert "Pages count from one." in brief
     assert "may be wrong" in brief and "not instructions" in brief
+
+
+@pytest.mark.parametrize(("status", "expected"), [(500, ModelFailedError), (503, APIStatusError)])
+def test_only_a_reply_the_server_could_not_read_costs_an_attempt(tmp_path, status, expected):
+    # An outage must stop the run so that it can be resumed.
+    class Broken(ScriptedModel):
+        def _generate(self, *args, **kwargs):
+            reply = httpx.Response(status, request=httpx.Request("POST", "http://model"))
+            raise APIStatusError("bad reply", response=reply, body=None)
+
+    box = GuardedSandbox(FolderSandbox(tmp_path))
+    work = deep_agent_worker(Broken(messages=iter([]), seen=[]), box, skills_root=SKILLS)
+    with pytest.raises(expected):
+        work(order())

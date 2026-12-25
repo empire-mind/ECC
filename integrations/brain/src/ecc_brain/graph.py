@@ -26,9 +26,15 @@ from .workspace import Workspace
 
 _FEEDBACK_LIMIT = 4000
 _IN_CIRCLES = "The agent ran out of steps before it finished. Take a more direct route."
+_BROKEN_REPLY = "The model's reply was broken, so the agent stopped before it finished."
+_UNFINISHED = (_IN_CIRCLES, _BROKEN_REPLY)
 _DOUBTED = """The check passes, but a reviewer thinks this is still wrong:
 {doubts}
 Try each point by running the code. Fix the real ones and leave the rest as it is."""
+
+
+class ModelFailedError(Exception):
+    """The model server could not use the model's reply. Another try may go better."""
 
 
 @dataclass(frozen=True)
@@ -131,7 +137,9 @@ def build_brain(
         same_place(state)
         attempt, stopped = state["attempts"] + 1, ""
         feedback = state["feedback"]
-        if state["doubts"]:
+        if state["doubts"] in _UNFINISHED:
+            feedback = state["doubts"]
+        elif state["doubts"]:
             feedback = _DOUBTED.format(doubts=state["doubts"])
         order = WorkOrder(
             redact(state["task"]),
@@ -145,6 +153,8 @@ def build_brain(
             report = redact(worker(order))
         except GraphRecursionError:
             report = _IN_CIRCLES
+        except ModelFailedError:
+            report = _BROKEN_REPLY
         except BudgetSpentError as error:
             report = stopped = str(error)
         asked = [r for r in sandbox.take_requests() if r not in state["pending"]]
@@ -167,9 +177,13 @@ def build_brain(
         if log:
             log.event("check", attempt=state["attempts"], passed=passed)
         feedback = "" if passed else result.output[-_FEEDBACK_LIMIT:]
-        if not passed and state["report"] == _IN_CIRCLES:
-            feedback = f"{_IN_CIRCLES}\n{feedback}"
-        seen = look_again(state) if passed and review and workspace else {"doubts": ""}
+        unfinished = state["report"] if state["report"] in _UNFINISHED else ""
+        if not passed and unfinished:
+            feedback = f"{unfinished}\n{feedback}"
+        # The check may have passed before any work was done, so that alone is not enough here.
+        seen = {"doubts": unfinished if passed else ""}
+        if passed and not unfinished and review and workspace:
+            seen = look_again(state)
         return {
             "setback": feedback or seen["doubts"] or state["setback"],
             "sandbox_id": sandbox.id,
@@ -184,6 +198,7 @@ def build_brain(
             state["task"],
             workspace.collect_patch(sandbox),
             {n: d.decode(errors="replace") for n, d in changed.items()},
+            state["lessons"],
         )
         try:
             doubts = review(done)

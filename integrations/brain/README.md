@@ -25,7 +25,6 @@ recall -> act -> verify -> review --fine--> ask a person (only for outward actio
 - **recall** reads proven lessons, and what other agents saved for this project in the
   [ECC Memory Vault](../../docs/design/ecc-memory-vault.md). Those notes are unreviewed, so the agent
   is told to confirm them in the code. Corrected notes are marked. The brain only reads the vault.
-
 - **verify** runs your check. The agent's own opinion that it is done counts for nothing, and files
   named with `--protect` are restored first, so it cannot pass by weakening a test.
 - **review** is a second model call that compares the finished code with the task. A doubt sends the

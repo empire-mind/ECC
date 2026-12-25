@@ -6,7 +6,7 @@ from langgraph.store.memory import InMemoryStore
 from langgraph.types import Command
 
 from ecc_brain.budget import BudgetSpentError
-from ecc_brain.graph import build_brain, open_checkpoints
+from ecc_brain.graph import ModelFailedError, build_brain, open_checkpoints
 from ecc_brain.lessons import LessonBook
 from ecc_brain.runlog import RunLog, summarise
 from ecc_brain.sandbox import GuardedSandbox
@@ -286,6 +286,17 @@ def test_a_doubt_sends_the_work_back_once_with_the_reason(world):
     assert seen[0].files == {"a.py": "try 1\n"} and "+try 1" in seen[0].patch
 
 
+def test_the_reviewer_is_given_the_lessons(world):
+    from ecc_brain.lessons import Case
+
+    key = world.book.propose("lint first", source="r")
+    world.book.evaluate(key, [Case("c", lambda ls: "lint first" in ls)], trials=1)
+    world.book.promote(key, approved_by="sam")
+    with open_checkpoints(world.database) as saver:
+        _, seen = reviewed(world, saver, lambda order: "done", "")
+    assert seen[0].lessons == ["lint first"]
+
+
 def test_a_doubt_that_remains_is_reported_not_hidden(world):
     with open_checkpoints(world.database) as saver:
         out, _ = reviewed(world, saver, lambda o: "done", "still wrong", max_attempts=1)
@@ -336,3 +347,28 @@ def test_the_lesson_is_written_from_what_went_wrong_even_after_a_pass(world):
             {"task": "t", "check": "test -f ok.txt || (echo no ok.txt; exit 1)"}, RUN
         )
     assert (states[0]["status"], "no ok.txt" in states[0]["setback"]) == ("passed", True)
+
+
+@pytest.mark.parametrize("slip", [ModelFailedError("bad reply"), GraphRecursionError("60")])
+def test_an_unfinished_attempt_is_tried_again_even_if_the_check_passes(world, slip):
+    seen = []
+
+    def worker(order):
+        seen.append(order.feedback)
+        if len(seen) == 1:
+            raise slip
+        return "done"
+
+    with open_checkpoints(world.database) as saver:
+        out = world.brain(worker, saver).invoke({"task": "t", "check": "true"}, RUN)
+    assert "before it finished" in seen[1]
+    assert (out["status"], out["attempts"], out["doubts"]) == ("passed", 2, "")
+
+
+def test_an_attempt_that_never_finished_is_not_called_done(world):
+    def worker(order):
+        raise ModelFailedError("bad reply")
+
+    with open_checkpoints(world.database) as saver:
+        out = world.brain(worker, saver).invoke({"task": "t", "check": "true"}, RUN)
+    assert "before it finished" in out["doubts"]
