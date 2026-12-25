@@ -134,6 +134,27 @@ function runTests() {
     assert.strictEqual(result.stdout, '', 'Pass-through must emit no stdout, not echo the input event');
   })) passed++; else failed++;
 
+  if (test('strict push reminder does not hide a refusal from a later check', () => {
+    const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-bash-deny-'));
+    try {
+      const env = { HOME: homeDir, USERPROFILE: homeDir, GATEGUARD_STATE_DIR: '', ECC_HOOK_PROFILE: 'strict' };
+      const push = command => runScript(preDispatcher, { session_id: 'deny-test', tool_name: 'Bash', tool_input: { command } }, env);
+
+      // The first command of a session is always refused, so spend it here.
+      runScript(preDispatcher, { session_id: 'deny-test', tool_name: 'Bash', tool_input: { command: 'echo ready' } }, env);
+
+      const refused = parseHookOutput(push('git push --force origin main').stdout).hookSpecificOutput;
+      assert.strictEqual(refused.permissionDecision, 'deny');
+      assert.ok(refused.permissionDecisionReason, 'Expected the reason for the refusal');
+      assert.ok(refused.additionalContext.includes('before push'), 'Expected the push reminder to survive too');
+
+      const plain = parseHookOutput(push('git push origin main').stdout).hookSpecificOutput;
+      assert.strictEqual(plain.permissionDecision, undefined, 'A plain push must only be reminded, not refused');
+    } finally {
+      fs.rmSync(homeDir, { recursive: true, force: true });
+    }
+  })) passed++; else failed++;
+
   if (test('post dispatcher writes both bash audit and cost logs in one pass', () => {
     const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-bash-dispatcher-'));
     const payload = { tool_input: { command: 'npm publish --token=$PUBLISH_TOKEN' } };

@@ -5,6 +5,7 @@ const { isHookEnabled } = require('../lib/hook-flags');
 const {
   buildPreToolUseAdditionalContext,
   combineAdditionalContext,
+  decisionWithContext,
 } = require('./pretooluse-visible-output');
 
 const { run: runBlockNoVerify } = require('./block-no-verify');
@@ -155,6 +156,12 @@ function runHooks(rawInput, hooks) {
           additionalContext,
           exitCode: result.exitCode,
         };
+      }
+      // A refusal is final. Carrying on would feed it to the next hook as if it
+      // were the command, and a reminder from an earlier hook would replace it.
+      const decision = rawModified ? decisionWithContext(currentRaw, additionalContext) : null;
+      if (decision) {
+        return { output: decision, stderr, additionalContext, exitCode: 0 };
       }
     } catch (error) {
       stderr += `[Hook] ${hook.id} failed: ${error.message}\n`;

@@ -233,16 +233,17 @@ try:
     tool_use_id = data.get("tool_use_id", "")
     cwd = data.get("cwd", "")
 
-    # Truncate large inputs/outputs
+    # Cut to length later, after secrets are removed: a cut can split a secret
+    # so that no rule recognises what is left of it.
     if isinstance(tool_input, dict):
-        tool_input_str = json.dumps(tool_input)[:5000]
+        tool_input_str = json.dumps(tool_input)
     else:
-        tool_input_str = str(tool_input)[:5000]
+        tool_input_str = str(tool_input)
 
     if isinstance(tool_output, dict):
-        tool_response_str = json.dumps(tool_output)[:5000]
+        tool_response_str = json.dumps(tool_output)
     else:
-        tool_response_str = str(tool_output)[:5000]
+        tool_response_str = str(tool_output)
 
     print(json.dumps({
         "parsed": True,
@@ -258,6 +259,69 @@ except Exception as e:
     print(json.dumps({"parsed": False, "error": str(e)}))
 ')
 
+# Secret rules, shared by both writers below. scripts/lib/redact-secrets.js
+# holds the same rules in JavaScript. Change both together:
+# tests/lib/redact-secrets.test.js runs one list of commands through each.
+# Every repeat is bounded, or cannot fail once it has started, so python cannot
+# be pegged at 100% CPU by a hostile command (#2278).
+# (read, not $(cat), because bash 3.2 on macOS misreads quotes inside $(...).)
+IFS= read -r -d '' REDACT_PY <<'PY' || true
+import re
+
+_R = "[REDACTED]"
+_NAME = (
+    r"(?:(?:api|access|private|secret|signing|encryption|auth)[_-]?key|secret|token(?!s|iz)"
+    r"|passw(?:or)?d|passphrase|credential)[A-Za-z0-9_-]{0,40}"
+)
+_ASSIGN = r"""["'\\]{0,4}\s{0,8}(?:=>|:=|[:=])\s{0,8}"""
+_WORD = r"""(?:[^\s"'\\]|\\+(?![nrt])[\s\S]?|["'](?=[A-Za-z0-9]))+"""
+_VALUE = (
+    r"""(?:(?:\$'(?:[^'\\]|\\[\s\S])*'?|\\{1,3}"[^"]*"?|\\{1,3}'[^']*'?|"(?:[^"\\]|\\[\s\S])*"?|'[^']*'?)"""
+    r"""(?:(?=[A-Za-z0-9])""" + _WORD + r")?|" + _WORD + r")"
+)
+_START = r"(?:(?<![A-Za-z0-9])|(?<=\\[nrt]))"
+_TOKENS = "|".join([
+    r"(?:sk|pk|rk)-(?:[a-z]{2,8}-[A-Za-z0-9_-]{4,}|[A-Za-z0-9]{16,})",
+    r"(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9]{4,}",
+    r"xox[a-z]-[A-Za-z0-9-]{4,}",
+    r"gh[opsur]_[A-Za-z0-9_]+",
+    r"github_pat_[A-Za-z0-9_]+",
+    r"glpat-[A-Za-z0-9_-]{4,}",
+    r"lin_(?:api|oauth)_[A-Za-z0-9]{4,}",
+    r"(?:npm|hf)_[A-Za-z0-9]{20,}",
+    r"A[KS]IA[A-Z0-9]{12,}",
+    r"AIza[A-Za-z0-9_-]{20,}",
+    r"ops_eyJ[A-Za-z0-9_-]*",
+    r"eyJ[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]*){0,4}",
+])
+_KEY_LINE = r" [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----"
+_RULES = [(re.compile(pattern, flags), replacement) for pattern, flags, replacement in [
+    (r"-----BEGIN" + _KEY_LINE + r"[\s\S]*?(?:-----END" + _KEY_LINE + r"|\Z)", 0, _R),
+    (r"""authorization["'\\]{0,4}\s{0,8}[:=]\s*["'\\]{0,4}[^\s"'\\]+(?:[ \t]+[^\s"'\\]+)?""", re.I, "Authorization:" + _R),
+    (r"""(://[^\s:/?#"'@]{0,256}):(?!\d{1,5}[/?#])[^\s"'@]{1,512}@""", 0, r"\1:" + _R + "@"),
+    (r"""(://)[^\s:/?#"'@]{16,512}@""", 0, r"\1" + _R + "@"),
+    (r"""((?:^|[\s"'])(?:-[uU]\s{0,4}|--(?:proxy-)?user(?:=|\s{1,4}))["'\\]{0,3}[^\s:"'\\]{0,128}):(?!//)""" + _VALUE, 0, r"\1:" + _R),
+    (r"(\b(?:mysql|mariadb)[a-z-]{0,12}\b[^\n|;&]{0,300}?\s-p)" + _VALUE, 0, r"\1" + _R),
+    (r"(\bsshpass\s{1,4}-p\s{0,4})" + _VALUE, 0, r"\1" + _R),
+    (r"(\bredis-cli\b[^\n|;&]{0,300}?\s(?:-a|--pass)\s{1,4})" + _VALUE, 0, r"\1" + _R),
+    (r"(" + _NAME + _ASSIGN + r")" + _VALUE, re.I, r"\1" + _R),
+    (r"((?:_KEY|_PASS|_PWD|_PW|(?<![A-Za-z0-9_])PASS)" + _ASSIGN + r")" + _VALUE, 0, r"\1" + _R),
+    (r"(-[A-Za-z0-9-]{0,30}?" + _NAME + r"|\bpassword)\s+(?!-)" + _VALUE, re.I, r"\1=" + _R),
+    (r"(\bbearer\s+)[A-Za-z0-9._~+/=-]{8,}", re.I, r"\1" + _R),
+    (_START + r"(?:" + _TOKENS + r")", 0, _R),
+    # Tool output is free text, so also catch "token abcdefgh" with no sign.
+    (r"""(?i)((?:api[_-]?key|token|secret|password|authorization|credentials?|auth)["'\s:=]{1,8}(?:(?:bearer|basic|token|bot)\s+)?)[A-Za-z0-9_\-/.+=]{8,256}""", 0, r"\1" + _R),
+]]
+
+
+def redact(text):
+    for pattern, replacement in _RULES:
+        text = pattern.sub(replacement, text)
+    return text
+
+
+PY
+
 # Check if parsing succeeded
 PARSED_OK=$(echo "$PARSED" | "$PYTHON_CMD" -c "import json,sys; print(json.load(sys.stdin).get('parsed', False))" 2>/dev/null || echo "False")
 
@@ -265,18 +329,8 @@ if [ "$PARSED_OK" != "True" ]; then
   # Fallback: log raw input for debugging (scrub secrets before persisting)
   timestamp=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
   export TIMESTAMP="$timestamp"
-  echo "$INPUT_JSON" | "$PYTHON_CMD" -c '
-import json, sys, os, re
-
-# Linear-time secret matcher. Bounded quantifiers and a fixed set of auth
-# schemes (instead of a generic [A-Za-z]+\s+ that overlapped the value class)
-# prevent the catastrophic backtracking that pegged python at 100% CPU (#2278).
-_SECRET_RE = re.compile(
-    r"(?i)(api[_-]?key|token|secret|password|authorization|credentials?|auth)"
-    r"""(["'"'"'\s:=]{1,8})"""
-    r"((?:bearer|basic|token|bot)\s+)?"
-    r"([A-Za-z0-9_\-/.+=]{8,256})"
-)
+  echo "$INPUT_JSON" | "$PYTHON_CMD" -c "$REDACT_PY"'
+import json, sys, os
 
 import signal
 def _clv2_bail(*_):
@@ -288,8 +342,7 @@ try:
 except Exception:
     pass
 
-raw = sys.stdin.read()[:2000]
-raw = _SECRET_RE.sub(lambda m: m.group(1) + m.group(2) + (m.group(3) or "") + "[REDACTED]", raw)
+raw = redact(sys.stdin.read())[:2000]
 print(json.dumps({"timestamp": os.environ["TIMESTAMP"], "event": "parse_error", "raw": raw}))
 ' >> "$OBSERVATIONS_FILE"
   exit 0
@@ -313,8 +366,8 @@ export PROJECT_ID_ENV="$PROJECT_ID"
 export PROJECT_NAME_ENV="$PROJECT_NAME"
 export TIMESTAMP="$timestamp"
 
-echo "$PARSED" | "$PYTHON_CMD" -c '
-import json, sys, os, re
+echo "$PARSED" | "$PYTHON_CMD" -c "$REDACT_PY"'
+import json, sys, os
 import signal
 
 def _clv2_bail(*_):
@@ -336,22 +389,10 @@ observation = {
     "project_name": os.environ.get("PROJECT_NAME_ENV", "global")
 }
 
-# Scrub secrets: match common key=value, key: value, and key"value patterns
-# Includes optional auth scheme (e.g., "Bearer", "Basic") before token
-# Linear-time secret matcher. Bounded quantifiers and a fixed set of auth
-# schemes (instead of a generic [A-Za-z]+\s+ that overlapped the value class)
-# prevent the catastrophic backtracking that pegged python at 100% CPU (#2278).
-_SECRET_RE = re.compile(
-    r"(?i)(api[_-]?key|token|secret|password|authorization|credentials?|auth)"
-    r"""(["'"'"'\s:=]{1,8})"""
-    r"((?:bearer|basic|token|bot)\s+)?"
-    r"([A-Za-z0-9_\-/.+=]{8,256})"
-)
-
 def scrub(val):
     if val is None:
         return None
-    return _SECRET_RE.sub(lambda m: m.group(1) + m.group(2) + (m.group(3) or "") + "[REDACTED]", str(val))
+    return redact(str(val))[:5000]
 
 if parsed["input"]:
     observation["input"] = scrub(parsed["input"])
