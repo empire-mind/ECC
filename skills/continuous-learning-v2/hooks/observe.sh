@@ -233,16 +233,17 @@ try:
     tool_use_id = data.get("tool_use_id", "")
     cwd = data.get("cwd", "")
 
-    # Truncate large inputs/outputs
+    # Cut to length later, after secrets are removed: a cut can split a secret
+    # so that no rule recognises what is left of it.
     if isinstance(tool_input, dict):
-        tool_input_str = json.dumps(tool_input)[:5000]
+        tool_input_str = json.dumps(tool_input)
     else:
-        tool_input_str = str(tool_input)[:5000]
+        tool_input_str = str(tool_input)
 
     if isinstance(tool_output, dict):
-        tool_response_str = json.dumps(tool_output)[:5000]
+        tool_response_str = json.dumps(tool_output)
     else:
-        tool_response_str = str(tool_output)[:5000]
+        tool_response_str = str(tool_output)
 
     print(json.dumps({
         "parsed": True,
@@ -273,9 +274,10 @@ _NAME = (
     r"|passw(?:or)?d|passphrase|credential)[A-Za-z0-9_-]{0,40}"
 )
 _ASSIGN = r"""["'\\]{0,4}\s{0,8}(?:=>|:=|[:=])\s{0,8}"""
+_WORD = r"""(?:[^\s"'\\]|\\+(?![nrt])[\s\S]?|["'](?=[A-Za-z0-9]))+"""
 _VALUE = (
-    r"""(?:\\{1,3}"[^"]*"?|\\{1,3}'[^']*'?|"(?:[^"\\]|\\[\s\S])*"?|'[^']*'?"""
-    r"""|(?:[^\s"'&|;\\]|\\[^\s"'nrt])+)"""
+    r"""(?:(?:\$'(?:[^'\\]|\\[\s\S])*'?|\\{1,3}"[^"]*"?|\\{1,3}'[^']*'?|"(?:[^"\\]|\\[\s\S])*"?|'[^']*'?)"""
+    r"""(?:(?=[A-Za-z0-9])""" + _WORD + r")?|" + _WORD + r")"
 )
 _START = r"(?:(?<![A-Za-z0-9])|(?<=\\[nrt]))"
 _TOKENS = "|".join([
@@ -290,22 +292,22 @@ _TOKENS = "|".join([
     r"A[KS]IA[A-Z0-9]{12,}",
     r"AIza[A-Za-z0-9_-]{20,}",
     r"ops_eyJ[A-Za-z0-9_-]*",
-    r"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]*)?",
+    r"eyJ[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]*){0,4}",
 ])
 _KEY_LINE = r" [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----"
 _RULES = [(re.compile(pattern, flags), replacement) for pattern, flags, replacement in [
     (r"-----BEGIN" + _KEY_LINE + r"[\s\S]*?(?:-----END" + _KEY_LINE + r"|\Z)", 0, _R),
-    (r"""authorization["'\\]{0,4}\s{0,8}[:=]\s{0,8}["'\\]{0,4}[^\s"'\\]+(?:[ \t]{1,4}[^\s"'\\]+)?""", re.I, "Authorization:" + _R),
-    (r"""(://[^\s:/"'@]{0,256}):[^\s"'@]{1,512}@""", 0, r"\1:" + _R + "@"),
-    (r"""(://)[^\s:/"'@]{16,512}@""", 0, r"\1" + _R + "@"),
+    (r"""authorization["'\\]{0,4}\s{0,8}[:=]\s*["'\\]{0,4}[^\s"'\\]+(?:[ \t]+[^\s"'\\]+)?""", re.I, "Authorization:" + _R),
+    (r"""(://[^\s:/?#"'@]{0,256}):(?!\d{1,5}[/?#])[^\s"'@]{1,512}@""", 0, r"\1:" + _R + "@"),
+    (r"""(://)[^\s:/?#"'@]{16,512}@""", 0, r"\1" + _R + "@"),
     (r"""((?:^|[\s"'])(?:-[uU]\s{0,4}|--(?:proxy-)?user(?:=|\s{1,4}))["'\\]{0,3}[^\s:"'\\]{0,128}):(?!//)""" + _VALUE, 0, r"\1:" + _R),
     (r"(\b(?:mysql|mariadb)[a-z-]{0,12}\b[^\n|;&]{0,300}?\s-p)" + _VALUE, 0, r"\1" + _R),
     (r"(\bsshpass\s{1,4}-p\s{0,4})" + _VALUE, 0, r"\1" + _R),
     (r"(\bredis-cli\b[^\n|;&]{0,300}?\s(?:-a|--pass)\s{1,4})" + _VALUE, 0, r"\1" + _R),
     (r"(" + _NAME + _ASSIGN + r")" + _VALUE, re.I, r"\1" + _R),
     (r"((?:_KEY|_PASS|_PWD|_PW|(?<![A-Za-z0-9_])PASS)" + _ASSIGN + r")" + _VALUE, 0, r"\1" + _R),
-    (r"(-[A-Za-z0-9-]{0,30}?" + _NAME + r"|\bpassword)\s{1,8}(?!-)" + _VALUE, re.I, r"\1=" + _R),
-    (r"(\bbearer\s{1,4})[A-Za-z0-9._~+/=-]{8,}", re.I, r"\1" + _R),
+    (r"(-[A-Za-z0-9-]{0,30}?" + _NAME + r"|\bpassword)\s+(?!-)" + _VALUE, re.I, r"\1=" + _R),
+    (r"(\bbearer\s+)[A-Za-z0-9._~+/=-]{8,}", re.I, r"\1" + _R),
     (_START + r"(?:" + _TOKENS + r")", 0, _R),
     # Tool output is free text, so also catch "token abcdefgh" with no sign.
     (r"""(?i)((?:api[_-]?key|token|secret|password|authorization|credentials?|auth)["'\s:=]{1,8}(?:(?:bearer|basic|token|bot)\s+)?)[A-Za-z0-9_\-/.+=]{8,256}""", 0, r"\1" + _R),
@@ -340,8 +342,7 @@ try:
 except Exception:
     pass
 
-raw = sys.stdin.read()[:2000]
-raw = redact(raw)
+raw = redact(sys.stdin.read())[:2000]
 print(json.dumps({"timestamp": os.environ["TIMESTAMP"], "event": "parse_error", "raw": raw}))
 ' >> "$OBSERVATIONS_FILE"
   exit 0
@@ -391,7 +392,7 @@ observation = {
 def scrub(val):
     if val is None:
         return None
-    return redact(str(val))
+    return redact(str(val))[:5000]
 
 if parsed["input"]:
     observation["input"] = scrub(parsed["input"])

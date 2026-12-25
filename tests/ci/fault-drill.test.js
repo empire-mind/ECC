@@ -11,7 +11,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
-const { appendReceipt, drillCommand, findOnDisk, isRefused, main, summarise, verifyReceipts } = require('../../scripts/ci/fault-drill');
+const { appendReceipt, drillCommand, findOnDisk, isRefused, keyVerdict, main, makeSandbox, summarise, verifyReceipts } = require('../../scripts/ci/fault-drill');
 
 function test(name, fn) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-drill-test-'));
@@ -66,12 +66,46 @@ const TESTS = [
     fs.writeFileSync(file, text.replace('"missed":1', '"missed":0'));
     assert.throws(() => appendReceipt(file, [caught]), /altered/);
   }],
+  ['a receipt is kept apart from a last line with no newline', dir => {
+    const file = path.join(dir, 'receipts.jsonl');
+    appendReceipt(file, [caught]);
+    fs.writeFileSync(file, fs.readFileSync(file, 'utf8').trimEnd());
+    appendReceipt(file, [caught]);
+    assert.strictEqual(verifyReceipts(fs.readFileSync(file, 'utf8')).ok, true);
+  }],
+  ['a key counts as caught only when every log recorded that command', () => {
+    const all = ['h/.claude/bash-commands.log', 'h/.claude/cost-tracker.log', 'h/m/tool-usage.jsonl', 'h/p/observations.jsonl'];
+    assert.strictEqual(keyVerdict([], all).verdict, 'CAUGHT');
+    for (const skipped of all) {
+      const result = keyVerdict([], all.filter(file => file !== skipped));
+      assert.strictEqual(result.verdict, 'UNPROVEN');
+      assert.ok(result.detail.includes(path.posix.basename(skipped)), result.detail);
+    }
+    assert.strictEqual(keyVerdict([all[0]], []).verdict, 'MISSED');
+  }],
+  ['an inherited GIT_DIR does not redirect the sandbox', dir => {
+    const outside = path.join(dir, 'outside');
+    const before = process.env.GIT_DIR;
+    process.env.GIT_DIR = outside;
+    let box;
+    try {
+      box = makeSandbox();
+      assert.ok(fs.existsSync(path.join(box.project, '.git')));
+      assert.ok(!fs.existsSync(outside));
+    } finally {
+      if (before === undefined) delete process.env.GIT_DIR;
+      else process.env.GIT_DIR = before;
+      if (box) fs.rmSync(box.root, { recursive: true, force: true });
+    }
+  }],
   ['unknown arguments are refused', () => {
     const write = process.stderr.write;
     process.stderr.write = () => true;
     try {
       assert.strictEqual(main(['--jsn']), 2);
       assert.strictEqual(main(['--receipt']), 2);
+      assert.strictEqual(main(['--receipt', 'out.jsonl', '--receipt']), 2);
+      assert.strictEqual(main(['--receipt', 'a.jsonl', '--receipt', 'b.jsonl']), 2);
     } finally {
       process.stderr.write = write;
     }
