@@ -22,7 +22,7 @@ one harness's hook support.
 - The core is local-first, inspectable, and usable without a model, network,
   database server, or embedding provider.
 - Writes are create-only. The tool never overwrites an existing memory ID.
-  Supersession is represented by a new document with explicit links.
+  A correction is a new document that names the records it corrects.
 - Known credential shapes and private keys are rejected before a tool writes a
   file. This scan is a best-effort backstop, not a complete secret classifier.
   Memory readers do not follow symbolic links.
@@ -50,12 +50,47 @@ tradeoff: the operator must repair the authorized vault before relying on a
 complete ID lookup. Use the existing doctor to inspect problems. Do not expand
 scope or permissions to make a failed lookup pass.
 
-Supersession links are references, not automatic revocations. The existing
-operator-reviewed status field controls active search; a direct read remains
-available for explicit historical inspection once the scan is complete. Evidence
-matching and lexical relevance do not establish current truth, authenticated
-authorship or authority to execute actions. Those checks belong to the consuming
-workflow, with original evidence retained when a fact changes.
+A correction is a declared relationship, not a revocation. A memory saved with
+`corrects` carries the `correction` tag and links to the records it corrects, so
+the `ecc.memory.v1` format is unchanged and older readers still accept the file.
+Search puts the newest correction first and labels the older record
+`correctedBy`. It never hides the older record, because every entry is
+unreviewed and a planted correction must stay visible as a claim beside the
+original. A correction counts only when it is in the same scope as its target,
+is not older than it, and is visible to the calling harness. The
+operator-reviewed status field remains the only way to remove a record from
+active search. Evidence matching and lexical relevance do not establish current
+truth, authenticated authorship or authority to execute actions. Those checks
+belong to the consuming workflow, with original evidence retained when a fact
+changes.
+
+### Ranking and its measurement
+
+`scripts/lib/memory-recall.js` ranks with BM25 over titles, tags and bodies,
+with word endings, joined names and word starts matched. A record must cover
+about a third of the question's meaning, weighted by how rare its words are, or
+it is left out. This keeps an unanswerable question from returning noise.
+
+`node tests/lib/memory-recall-benchmark.js` scores recall on invented records
+among 400 routine ones. The held-out questions were written before the ranking
+and are not used for tuning; only their count is printed.
+
+| Held-out questions | Term counting (before) | BM25 and corrections (now) |
+|---|---|---|
+| Find a record | 8 of 14 | 13 of 14 |
+| Find the current answer after a correction | 0 of 5 | 5 of 5 |
+| Find the earlier answer on purpose | 2 of 3 | 3 of 3 |
+| Keep the original visible beside a planted correction | 0 of 2 | 2 of 2 |
+| Return nothing when nothing is known | 2 of 4 | 4 of 4 |
+| **Total** | **12 of 28** | **27 of 28** |
+
+The set is small and was written by the author of the ranking, so treat it as a
+regression check, not as proof of quality on a real vault. The approach follows
+the published result of
+[gbrain-evals](https://github.com/garrytan/gbrain-evals/blob/main/docs/benchmarks/2026-12-14-learn-scale-v2.md):
+labelling outdated records and following citations to their corrections beat
+plain keyword search on large histories, at lower cost than writing summary
+lessons. No GBrain code is used.
 
 ### Threat boundary
 
@@ -149,7 +184,8 @@ tool save ──> active + unreviewed
                   ├── human verifies evidence
                   │      └──> governed rule, decision record, runbook, or doc
                   │
-                  └── new memory links with supersedes relation
+                  └── new memory saved with `corrects`
+                         ├──> old item is labelled and ranked after it
                          └──> old item may be marked superseded manually
 ```
 
@@ -167,9 +203,9 @@ CLI:
 
 ```text
 ecc memory init [--scope project|team|user]
-ecc memory save --title <text> [--body-file <path>|--stdin] [metadata flags]
+ecc memory save --title <text> [--body-file <path>|--stdin] [--corrects <id>] [metadata flags]
 ecc memory handoff --from <harness> --target <harness> --title <text> ...
-ecc memory search <query> [--scope ...] [--target-harness ...] [--json]
+ecc memory search <query> [--scope ...] [--target-harness ...] [--as-of <date>] [--json]
 ecc memory read <id> [--scope ...] [--json]
 ecc memory doctor [--json]
 ```

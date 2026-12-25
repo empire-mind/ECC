@@ -440,6 +440,16 @@ test('rejects traversal IDs, oversized bodies, NUL bytes, and suspected secrets'
       /suspected secret/i
     );
     assert.ok(findPotentialSecrets(`-----BEGIN PRIVATE KEY-----\nabc`).length > 0);
+    for (const [label, token] of [
+      ['a 1Password service token', `ops_eyJ${'a1B2'.repeat(12)}`],
+      ['a signed web token', ['eyJhbGciOiJIUzI1NiJ9', 'eyJzdWIiOiIxMjM0In0', 'c2lnbmF0dXJlLXZhbHVl'].join('.')],
+    ]) {
+      assert.throws(
+        () => saveMemory({ title: 'Note', body: `Use ${token} to sign in.` }, fixedOptions(fixture.roots)),
+        /suspected secret/i,
+        `${label} must be rejected`
+      );
+    }
     const metadataToken = `ghp_${'a1'.repeat(12)}`;
     assert.throws(
       () => saveMemory({

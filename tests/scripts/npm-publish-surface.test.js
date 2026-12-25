@@ -192,6 +192,7 @@ function main() {
         "scripts/memory-mcp.mjs",
         "scripts/nasiko.js",
         "scripts/lib/nasiko-release.js",
+        "scripts/lib/memory-recall.js",
         "scripts/lib/memory-vault-format.js",
         "scripts/lib/memory-vault.js",
         "scripts/discussion-audit.js",

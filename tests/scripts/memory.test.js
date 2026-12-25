@@ -300,6 +300,38 @@ test('accepts body content over stdin and finds it through bounded JSON search',
   }
 });
 
+test('saves a correction, then shows it before the record it corrects', () => {
+  const fixture = createFixture();
+  const save = (title, body, extra = []) => json(run(MEMORY_SCRIPT, [
+    'save', '--title', title, '--stdin', '--json', ...extra,
+  ], fixture, { input: body })).memory.id;
+  try {
+    const oldId = save('Release window', 'We ship on Fridays.');
+    const newId = save('New slot', 'Tuesday mornings.', ['--corrects', oldId]);
+
+    const found = json(run(MEMORY_SCRIPT, ['search', 'release window', '--json'], fixture));
+    assert.deepStrictEqual(found.results.map(result => result.memory.id), [newId, oldId]);
+    assert.strictEqual(found.results[1].correctedBy[0].id, newId);
+
+    const text = run(MEMORY_SCRIPT, ['search', 'release window'], fixture).stdout;
+    assert.ok(text.includes(`CORRECTED BY ${newId}`), text);
+    assert.ok(run(MEMORY_SCRIPT, ['read', oldId], fixture).stdout.includes(`Corrected by: ${newId}`));
+
+    const before = json(run(MEMORY_SCRIPT, [
+      'search', 'release window', '--as-of', '2001-01-01', '--json',
+    ], fixture));
+    assert.deepStrictEqual(before.results, []);
+
+    const wrong = run(MEMORY_SCRIPT, [
+      'save', '--title', 'Typo', '--stdin', '--corrects', 'mem_missing',
+    ], fixture, { input: 'Text.' });
+    assert.notStrictEqual(wrong.status, 0);
+    assert.match(wrong.stderr, /mem_missing was not found/);
+  } finally {
+    fs.rmSync(fixture.root, { recursive: true, force: true });
+  }
+});
+
 test('doctor is machine-readable and clean for a valid vault', () => {
   const fixture = createFixture();
   try {
