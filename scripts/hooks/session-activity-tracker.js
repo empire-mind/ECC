@@ -16,6 +16,7 @@ const {
   getClaudeDir,
   stripAnsi,
 } = require('../lib/utils');
+const { redactSecrets: redactText } = require('../lib/redact-secrets');
 
 const MAX_STDIN = 1024 * 1024;
 const METRICS_FILE_NAME = 'tool-usage.jsonl';
@@ -29,17 +30,7 @@ const FILE_PATH_KEYS = new Set([
 ]);
 
 function redactSecrets(value) {
-  return String(value || '')
-    .replace(/\n/g, ' ')
-    .replace(/--token[= ][^ ]*/g, '--token=<REDACTED>')
-    .replace(/Authorization:[: ]*[^ ]*[: ]*[^ ]*/gi, 'Authorization:<REDACTED>')
-    .replace(/\bAKIA[A-Z0-9]{16}\b/g, '<REDACTED>')
-    .replace(/\bASIA[A-Z0-9]{16}\b/g, '<REDACTED>')
-    .replace(/password[= ][^ ]*/gi, 'password=<REDACTED>')
-    .replace(/\bghp_[A-Za-z0-9_]+\b/g, '<REDACTED>')
-    .replace(/\bgho_[A-Za-z0-9_]+\b/g, '<REDACTED>')
-    .replace(/\bghs_[A-Za-z0-9_]+\b/g, '<REDACTED>')
-    .replace(/\bgithub_pat_[A-Za-z0-9_]+\b/g, '<REDACTED>');
+  return redactText(value || '').replace(/\n/g, ' ');
 }
 
 function truncateSummary(value, maxLength = 220) {
