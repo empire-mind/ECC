@@ -36,10 +36,12 @@ class Report:
     before: float
     after: float
     regressed: list[str]
+    wins: float  # extra passes, counted over every case and trial
+    needed: int = 1
 
     @property
     def proven(self) -> bool:
-        return self.after > self.before and not self.regressed
+        return self.wins >= self.needed and not self.regressed
 
 
 class LessonBook:
@@ -74,8 +76,10 @@ class LessonBook:
         items = self._store.search(_NAMESPACE, query=task, filter={"status": "active"}, limit=limit)
         return [i.value["text"] for i in items]
 
-    def evaluate(self, key: str, cases: Sequence[Case], *, trials: int = 3) -> Report:
-        """Run every case with and without the lesson."""
+    def evaluate(
+        self, key: str, cases: Sequence[Case], *, trials: int = 3, needed: int = 1
+    ) -> Report:
+        """Run every case with and without the lesson. ``needed`` is the extra passes to ask for."""
         lesson = self._get(key)
         base = [x.text for x in self.all() if x.status == "active" and x.text != lesson.text]
 
@@ -87,6 +91,8 @@ class LessonBook:
             before=sum(before) / len(cases),
             after=sum(after) / len(cases),
             regressed=[c.name for c, b, a in zip(cases, before, after, strict=True) if a < b],
+            wins=round((sum(after) - sum(before)) * trials),
+            needed=needed,
         )
         self._put(key, replace(lesson, status="proven" if report.proven else "quarantined"))
         return report

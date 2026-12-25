@@ -32,3 +32,12 @@ def test_key_does_not_show_when_the_model_is_printed(monkeypatch):
     monkeypatch.setenv("BRAIN_GATEWAY_URL", "https://gateway.example/v1")
     monkeypatch.setenv("BRAIN_GATEWAY_KEY", "do-not-print-me")
     assert "do-not-print-me" not in repr(model_for("reason"))
+
+
+def test_temperature_is_left_to_the_gateway_unless_set(monkeypatch):
+    # Current Claude models refuse any request that sets it.
+    monkeypatch.setenv("BRAIN_GATEWAY_URL", "http://127.0.0.1:4000/v1")
+    monkeypatch.delenv("BRAIN_TEMPERATURE", raising=False)
+    assert "temperature" not in model_for("fast")._default_params
+    monkeypatch.setenv("BRAIN_TEMPERATURE", "0")
+    assert model_for("fast")._default_params["temperature"] == 0

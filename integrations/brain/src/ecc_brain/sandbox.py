@@ -1,6 +1,7 @@
 """The only door between an agent and a shell."""
 
 import os
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -11,6 +12,7 @@ from deepagents.backends.sandbox import BaseSandbox
 
 from .guard import Decision, judge
 from .redact import redact, redact_tree
+from .runlog import RunLog
 
 _REFUSED = 126
 DEFAULT_POLICY = Path(__file__).with_name("openshell-policy.yaml")
@@ -23,10 +25,11 @@ class SandboxUnavailableError(RuntimeError):
 class GuardedSandbox(SandboxBackendProtocol):
     """Judge commands, hold outward ones for a person, and clean what comes back."""
 
-    def __init__(self, inner: BaseSandbox):
+    def __init__(self, inner: BaseSandbox, log: RunLog | None = None):
         if not isinstance(inner, BaseSandbox):
             raise SandboxUnavailableError(f"{type(inner).__name__} is not an isolated sandbox")
         self._inner = inner
+        self.log = log
         self._requests: list[dict[str, str]] = []
 
     @property
@@ -39,6 +42,20 @@ class GuardedSandbox(SandboxBackendProtocol):
         return requests
 
     def execute(self, command: str, *, timeout: int | None = None) -> ExecuteResponse:
+        began = time.monotonic()
+        result = self._execute(command, timeout)
+        if self.log:
+            self.log.event(
+                "command",
+                command=redact(command)[:500],
+                exit_code=result.exit_code,
+                refused=result.exit_code == _REFUSED
+                and result.output.startswith(("Refused:", "Not run:")),
+                seconds=round(time.monotonic() - began, 2),
+            )
+        return result
+
+    def _execute(self, command: str, timeout: int | None) -> ExecuteResponse:
         verdict = judge(command)
         if verdict.decision is Decision.DENY:
             return ExecuteResponse(f"Refused: {verdict.reason}.", exit_code=_REFUSED)

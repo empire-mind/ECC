@@ -1,0 +1,4 @@
+group = "held-out"
+task = "Implement merge() in intervals.py as its docstring describes."
+check = "python3 -m pytest -q"
+grade = "python3 -m pytest -q --noconftest grade_test.py"

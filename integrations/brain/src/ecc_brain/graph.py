@@ -1,25 +1,34 @@
 """The brain: recall, act, verify, ask a person, learn. LangGraph saves each step."""
 
+import base64
 import sqlite3
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal, TypedDict
 
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 from langgraph.checkpoint.sqlite import SqliteSaver
+from langgraph.errors import GraphRecursionError
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.types import interrupt
 
+from .budget import BudgetSpentError
 from .lessons import LessonBook
 from .redact import redact, redact_tree
+from .review import Finished, Reviewer
+from .runlog import RunLog
 from .sandbox import GuardedSandbox
 from .workspace import Workspace
 
 _FEEDBACK_LIMIT = 4000
+_IN_CIRCLES = "The agent ran out of steps before it finished. Take a more direct route."
+_DOUBTED = """The check passes, but a reviewer thinks this is still wrong:
+{doubts}
+Try each point by running the code. Fix the real ones and leave the rest as it is."""
 
 
 @dataclass(frozen=True)
@@ -28,6 +37,8 @@ class WorkOrder:
     check: str
     lessons: list[str]
     feedback: str
+    attempt: int = 1
+    notes: list[str] = field(default_factory=list)
 
 
 Worker = Callable[[WorkOrder], str]
@@ -37,10 +48,14 @@ class BrainState(TypedDict, total=False):
     task: str
     check: str
     lessons: list[str]
+    notes: list[str]
     attempts: int
     report: str
     feedback: str
+    setback: str  # what the last attempt that fell short was told, kept for the lesson
     status: Literal["passed", "failed"]
+    stopped: str
+    doubts: str
     pending: list[dict[str, str]]
     approved: list[dict[str, str]]
     sandbox_id: str
@@ -73,6 +88,9 @@ def build_brain(
     workspace: Workspace | None = None,
     protected: Mapping[str, bytes] | None = None,
     max_attempts: int = 2,
+    log: RunLog | None = None,
+    review: Reviewer | None = None,
+    notes: Callable[[str], list[str]] | None = None,
 ) -> CompiledStateGraph:
     """Build the graph.
 
@@ -81,6 +99,11 @@ def build_brain(
 
     ``protected`` holds the caller's own copy of the files the check depends on. They are put
     back before every check, so a worker cannot pass by weakening its tests.
+
+    ``review`` looks at work that passed its check. A doubt sends it back while attempts remain,
+    and is otherwise reported beside the result.
+
+    ``notes`` finds what other agents saved about the task. The worker is told they are unproven.
     """
 
     def same_place(state: BrainState) -> None:
@@ -94,24 +117,43 @@ def build_brain(
             "sandbox_id": sandbox.id,
             "changes": {},
             "lessons": lessons.recall(state["task"]),
+            "notes": notes(state["task"]) if notes else [],
             "attempts": 0,
             "feedback": "",
+            "setback": "",
+            "stopped": "",
+            "doubts": "",
             "pending": [],
             "approved": [],
         }
 
     def act(state: BrainState) -> BrainState:
         same_place(state)
+        attempt, stopped = state["attempts"] + 1, ""
+        feedback = state["feedback"]
+        if state["doubts"]:
+            feedback = _DOUBTED.format(doubts=state["doubts"])
         order = WorkOrder(
-            redact(state["task"]), redact(state["check"]), state["lessons"], state["feedback"]
+            redact(state["task"]),
+            redact(state["check"]),
+            state["lessons"],
+            feedback,
+            attempt,
+            state["notes"],
         )
-        report = redact(worker(order))
+        try:
+            report = redact(worker(order))
+        except GraphRecursionError:
+            report = _IN_CIRCLES
+        except BudgetSpentError as error:
+            report = stopped = str(error)
         asked = [r for r in sandbox.take_requests() if r not in state["pending"]]
         return {
             "report": report,
             "sandbox_id": sandbox.id,
             "changes": workspace.save_changes(sandbox) if workspace else {},
-            "attempts": state["attempts"] + 1,
+            "attempts": attempt,
+            "stopped": stopped,
             "pending": [*state["pending"], *asked],
         }
 
@@ -121,15 +163,42 @@ def build_brain(
         if any(r.error for r in restored):
             return {"status": "failed", "feedback": "the protected check files are not writable"}
         result = sandbox.execute(state["check"])
+        passed = result.exit_code == 0
+        if log:
+            log.event("check", attempt=state["attempts"], passed=passed)
+        feedback = "" if passed else result.output[-_FEEDBACK_LIMIT:]
+        if not passed and state["report"] == _IN_CIRCLES:
+            feedback = f"{_IN_CIRCLES}\n{feedback}"
+        seen = look_again(state) if passed and review and workspace else {"doubts": ""}
         return {
+            "setback": feedback or seen["doubts"] or state["setback"],
             "sandbox_id": sandbox.id,
-            "status": "passed" if result.exit_code == 0 else "failed",
-            "feedback": "" if result.exit_code == 0 else result.output[-_FEEDBACK_LIMIT:],
+            "status": "passed" if passed else "failed",
+            "feedback": feedback,
+            **seen,
         }
 
+    def look_again(state: BrainState) -> BrainState:
+        changed = {n: base64.b64decode(d) for n, d in state["changes"].items() if d is not None}
+        done = Finished(
+            state["task"],
+            workspace.collect_patch(sandbox),
+            {n: d.decode(errors="replace") for n, d in changed.items()},
+        )
+        try:
+            doubts = review(done)
+        except BudgetSpentError as error:
+            return {"doubts": f"This was not reviewed: {error}", "stopped": str(error)}
+        if log:
+            log.event("review", attempt=state["attempts"], doubts=doubts)
+        return {"doubts": doubts}
+
     def after_verify(state: BrainState) -> str:
+        more = state["attempts"] < max_attempts and not state["stopped"]
         if state["status"] == "failed":
-            return "act" if state["attempts"] < max_attempts else "learn"
+            return "act" if more else "learn"
+        if state["doubts"] and more:
+            return "act"
         return "ask_person" if state["pending"] else "learn"
 
     def ask_person(state: BrainState) -> BrainState:

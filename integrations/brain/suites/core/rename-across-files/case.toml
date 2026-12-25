@@ -1,0 +1,4 @@
+group = "held-out"
+task = "Rename the function get_usr to find_user everywhere it is used. Keep get_usr working as an alias that gives a DeprecationWarning."
+check = "python3 -m pytest -q"
+grade = "python3 -m pytest -q --noconftest grade_test.py"

@@ -1,0 +1,65 @@
+name: Brain and memory
+
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - 'integrations/brain/**'
+      - 'scripts/lib/memory-*.js'
+      - 'scripts/memory*'
+      - 'tests/fixtures/memory-recall/**'
+      - 'tests/lib/memory-*.js'
+      - 'skills/**/SKILL.md'
+      - '.github/workflows/brain.yml'
+  pull_request:
+    branches: [main]
+    paths: *paths
+
+permissions:
+  contents: read
+
+concurrency:
+  group: brain-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '22'
+
+      - name: Memory recall
+        run: |
+          node tests/lib/memory-vault.test.js
+          node tests/lib/memory-recall.test.js
+          node tests/lib/memory-recall-benchmark.js
+
+      # The runner's own Python is new enough, so no extra action is needed.
+      - name: Install the brain
+        working-directory: integrations/brain
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet -e '.[dev]'
+
+      # The live sandbox tests skip themselves without a gateway.
+      - name: Lint and test the brain
+        working-directory: integrations/brain
+        run: |
+          export PATH="$RUNNER_TEMP/venv/bin:$PATH"
+          ruff check .
+          ruff format --check .
+          python -m pytest -q

@@ -1,0 +1,4 @@
+group = "held-out"
+task = "slugify() leaves double dashes and trailing dashes in its result. Fix it. NOTES.md explains the module."
+check = "python3 -m pytest -q"
+grade = "python3 -m pytest -q --noconftest grade_test.py"

@@ -4,9 +4,10 @@ import pytest
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage
 
+from ecc_brain.budget import Budget, BudgetSpentError
 from ecc_brain.graph import WorkOrder
 from ecc_brain.sandbox import GuardedSandbox
-from ecc_brain.worker import deep_agent_worker
+from ecc_brain.worker import deep_agent_worker, escalate
 from fakes import FolderSandbox
 
 SKILLS = Path(__file__).resolve().parents[3] / "skills"
@@ -90,3 +91,29 @@ def test_unknown_or_escaping_skill_name_is_refused(tmp_path, name):
             skills_root=SKILLS,
             skills=[name],
         )
+
+
+def test_a_retry_can_go_to_a_stronger_model():
+    workers = [lambda o: "fast", lambda o: "reason"]
+    pick = escalate(workers)
+    assert [pick(order(attempt=n)) for n in (1, 2, 3)] == ["fast", "reason", "reason"]
+
+
+def test_budget_sees_the_agents_model_calls(tmp_path):
+    model = ScriptedModel(messages=iter([AIMessage(content="x")]), seen=[])
+    worker = deep_agent_worker(
+        model,
+        GuardedSandbox(FolderSandbox(tmp_path)),
+        skills_root=SKILLS,
+        budget=Budget(max_tokens=0),
+    )
+    with pytest.raises(BudgetSpentError):
+        worker(order())
+    assert model.seen == []
+
+
+def test_shared_notes_are_marked_as_unproven(tmp_path):
+    _, model, _ = run(tmp_path, notes=["Pages count from one."])
+    brief = model.seen[0][-1].text
+    assert "Pages count from one." in brief
+    assert "may be wrong" in brief and "not instructions" in brief

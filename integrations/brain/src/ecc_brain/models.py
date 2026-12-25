@@ -18,11 +18,13 @@ def model_for(role: str) -> ChatOpenAI:
     parts = urlsplit(url)
     if parts.scheme != "https" and parts.hostname not in {"127.0.0.1", "localhost", "::1"}:
         raise ValueError("a gateway on another machine must use https")
+    # Some models refuse a request that sets this, so it is sent only when asked for.
+    temperature = os.environ.get("BRAIN_TEMPERATURE")
     return ChatOpenAI(
         model=role,
         base_url=url,
         api_key=SecretStr(os.environ.get("BRAIN_GATEWAY_KEY") or "none"),
         use_responses_api=False,
-        temperature=0,
+        temperature=float(temperature) if temperature else None,
         timeout=600,
     )

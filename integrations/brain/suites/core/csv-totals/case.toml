@@ -1,0 +1,4 @@
+group = "held-out"
+task = "The totals are wrong for real export files. sample.csv is one of them and its correct total is 1284.50. Fix total_sales()."
+check = "python3 -m pytest -q"
+grade = "python3 -m pytest -q --noconftest grade_test.py"

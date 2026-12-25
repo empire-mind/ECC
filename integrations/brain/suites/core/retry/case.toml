@@ -1,0 +1,4 @@
+group = "held-out"
+task = "call_with_retry() gives up one try too early, and it hides the real error. Fix both problems."
+check = "python3 -m pytest -q"
+grade = "python3 -m pytest -q --noconftest grade_test.py"

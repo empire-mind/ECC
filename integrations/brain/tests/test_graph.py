@@ -1,11 +1,14 @@
 import subprocess
 
 import pytest
+from langgraph.errors import GraphRecursionError
 from langgraph.store.memory import InMemoryStore
 from langgraph.types import Command
 
+from ecc_brain.budget import BudgetSpentError
 from ecc_brain.graph import build_brain, open_checkpoints
 from ecc_brain.lessons import LessonBook
+from ecc_brain.runlog import RunLog, summarise
 from ecc_brain.sandbox import GuardedSandbox
 from ecc_brain.workspace import Workspace
 from fakes import FolderSandbox
@@ -204,3 +207,132 @@ def test_work_survives_losing_the_sandbox_and_the_process(world, tmp_path):
     assert out["status"] == "passed"
     assert calls == [1]
     assert (root / "a.txt").read_text() == "old\n"
+
+
+def test_spent_budget_ends_the_run_after_one_last_check(world):
+    calls = []
+
+    def worker(order):
+        calls.append(order)
+        raise BudgetSpentError("token limit reached")
+
+    with open_checkpoints(world.database) as saver:
+        out = world.brain(worker, saver, max_attempts=5).invoke(
+            {"task": "t", "check": "false"}, RUN
+        )
+    assert len(calls) == 1
+    assert out["status"] == "failed"
+    assert out["stopped"] == "token limit reached"
+
+
+def test_work_finished_before_the_budget_ran_out_still_counts(world):
+    def worker(order):
+        (world.inside / "ok.txt").touch()
+        raise BudgetSpentError("time limit reached")
+
+    with open_checkpoints(world.database) as saver:
+        out = world.brain(worker, saver).invoke({"task": "t", "check": "test -f ok.txt"}, RUN)
+    assert out["status"] == "passed"
+
+
+def test_an_agent_going_in_circles_loses_the_attempt_not_the_run(world):
+    def worker(order):
+        if order.attempt == 1:
+            raise GraphRecursionError("60 steps")
+        assert "ran out of steps" in order.feedback
+        (world.inside / "ok.txt").touch()
+        return "done"
+
+    with open_checkpoints(world.database) as saver:
+        out = world.brain(worker, saver).invoke({"task": "t", "check": "test -f ok.txt"}, RUN)
+    assert (out["status"], out["attempts"]) == ("passed", 2)
+
+
+def test_checks_and_commands_are_in_the_run_log(world, tmp_path):
+    log = RunLog(tmp_path / "r.jsonl")
+    world.box.log = log
+    with open_checkpoints(world.database) as saver:
+        brain = world.brain(lambda o: world.box.execute("git push").output, saver, log=log)
+        brain.invoke({"task": "t", "check": "true"}, RUN)
+    total = summarise(log.path)
+    assert total["checks"] == [True]
+    assert total["refused"] == 1
+
+
+def reviewed(world, saver, worker, *answers, **kw):
+    seen = []
+
+    def review(done):
+        seen.append(done)
+        return answers[len(seen) - 1]
+
+    space = Workspace({"a.py": b"old\n"}, str(world.inside))
+    brain = world.brain(worker, saver, workspace=space, review=review, **kw)
+    return brain.invoke({"task": "make it new", "check": "true"}, RUN), seen
+
+
+def test_a_doubt_sends_the_work_back_once_with_the_reason(world):
+    orders = []
+
+    def worker(order):
+        orders.append(order)
+        (world.inside / "a.py").write_text(f"try {len(orders)}\n")
+        return "done"
+
+    with open_checkpoints(world.database) as saver:
+        out, seen = reviewed(world, saver, worker, "f(0) returns 1, should return 0", "")
+    assert (out["status"], out["attempts"], out["doubts"]) == ("passed", 2, "")
+    assert "f(0) returns 1" in orders[1].feedback
+    assert seen[0].files == {"a.py": "try 1\n"} and "+try 1" in seen[0].patch
+
+
+def test_a_doubt_that_remains_is_reported_not_hidden(world):
+    with open_checkpoints(world.database) as saver:
+        out, _ = reviewed(world, saver, lambda o: "done", "still wrong", max_attempts=1)
+    assert (out["status"], out["doubts"]) == ("passed", "still wrong")
+
+
+def test_the_reviewer_is_not_asked_about_work_that_fails_its_check(world):
+    with open_checkpoints(world.database) as saver:
+        brain = world.brain(
+            lambda o: "done", saver, workspace=Workspace({}, str(world.inside)),
+            review=lambda done: pytest.fail("asked"),
+        )  # fmt: skip
+        assert brain.invoke({"task": "t", "check": "false"}, RUN)["status"] == "failed"
+
+
+def test_no_budget_left_for_a_review_is_a_doubt(world):
+    def broke(done):
+        raise BudgetSpentError("token limit reached")
+
+    with open_checkpoints(world.database) as saver:
+        brain = world.brain(
+            lambda o: "done", saver, workspace=Workspace({}, str(world.inside)), review=broke
+        )
+        out = brain.invoke({"task": "t", "check": "true"}, RUN)
+    assert (out["status"], out["attempts"]) == ("passed", 1)
+    assert "not reviewed" in out["doubts"]
+
+
+def test_shared_notes_reach_the_worker(world):
+    orders = []
+    with open_checkpoints(world.database) as saver:
+        world.brain(
+            lambda o: orders.append(o) or "ok", saver, notes=lambda task: [f"about {task}"]
+        ).invoke({"task": "t", "check": "true"}, RUN)
+    assert orders[0].notes == ["about t"]
+
+
+def test_the_lesson_is_written_from_what_went_wrong_even_after_a_pass(world):
+    states = []
+
+    def worker(order):
+        if order.feedback:
+            (world.inside / "ok.txt").touch()
+        return "tried"
+
+    with open_checkpoints(world.database) as saver:
+        world.brain(worker, saver, reflect=lambda s: states.append(s) or "x").invoke(
+            {"task": "t", "check": "test -f ok.txt || (echo no ok.txt; exit 1)"}, RUN
+        )
+    assert (states[0]["status"], "no ok.txt" in states[0]["setback"]) == ("passed", True)
