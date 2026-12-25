@@ -557,6 +557,31 @@ async function main() {
     });
   });
 
+  await test('saves and labels a correction through MCP', async () => {
+    await withClient(async client => {
+      const call = async (name, args) => parseTextResult(await client.callTool({ name, arguments: args }));
+      const old = await call('memory_save', { title: 'Release window', body: 'We ship on Fridays.' });
+      const correction = await call('memory_save', {
+        title: 'New slot',
+        body: 'Tuesday mornings.',
+        corrects: [old.memory.id],
+      });
+
+      const found = await call('memory_search', { query: 'release window' });
+      assert.deepStrictEqual(
+        found.results.map(result => result.memory.id),
+        [correction.memory.id, old.memory.id]
+      );
+      assert.strictEqual(found.results[1].correctedBy[0].id, correction.memory.id);
+
+      const read = await call('memory_read', { id: old.memory.id });
+      assert.strictEqual(read.correctedBy[0].id, correction.memory.id);
+
+      const before = await call('memory_search', { query: 'release window', asOf: '2001-01-01' });
+      assert.deepStrictEqual(before.results, []);
+    });
+  });
+
   await test('rejects caller identity spoofing and hides other-harness memories', async () => {
     await withClient(async client => {
       await assert.rejects(

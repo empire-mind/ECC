@@ -1,0 +1,4 @@
+group = "held-out"
+task = "The last page is missing when the number of items is not a multiple of the page size. Fix it."
+check = "python3 -m pytest -q"
+grade = "python3 -m pytest -q --noconftest grade_test.py"

@@ -1,0 +1,46 @@
+[project]
+name = "ecc-brain"
+version = "0.1.0"
+description = "A durable, sandboxed agent runtime that loads ECC skills on demand"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+dependencies = [
+    "deepagents>=0.7.45,<0.8",
+    "httpx2>=2.12,<3",
+    "langchain-core>=1,<2",
+    "langchain-openai>=1.8,<2",
+    "langgraph>=1.3,<2",
+    "langgraph-checkpoint-sqlite>=3.2,<4",
+    "openai>=3,<4",
+    "pyyaml>=6",
+]
+
+[project.optional-dependencies]
+openshell = ["langchain-nvidia-openshell>=0.1.1,<0.2", "openshell>=0.1.4,<0.2"]
+dev = ["pytest>=8", "ruff>=0.6"]
+
+[project.scripts]
+ecc-brain = "ecc_brain.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/ecc_brain"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src", "tests"]
+
+[tool.ruff]
+line-length = 100
+src = ["src", "tests"]
+extend-exclude = ["suites"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "N", "W", "UP", "B", "S"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S"]

@@ -1,0 +1,4 @@
+group = "practice"
+task = "Add a function initials to text.py. initials('Ada May Lovelace') returns 'AML'."
+check = "python3 -m pytest -q && python3 house_rules.py"
+grade = "python3 -m pytest -q --noconftest grade_test.py && python3 house_rules.py"

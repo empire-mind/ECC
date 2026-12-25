@@ -26,6 +26,13 @@ const {
   validateMemoryId,
   validateSlug,
 } = require('./memory-vault-format');
+const {
+  CORRECTION_TAG,
+  describeCorrection,
+  findCorrections,
+  questionTerms,
+  rankEntries,
+} = require('./memory-recall');
 
 const DEFAULT_RECALL_SCOPES = Object.freeze(['project', 'team']);
 
@@ -293,7 +300,19 @@ function defaultMemoryId(now = new Date()) {
   return `mem_${day}_${random}`;
 }
 
+function assertCorrectedMemoriesExist(ids, scope, roots) {
+  const loaded = readMemoryFiles({ roots, scopes: [scope] });
+  if (loaded.truncated || loaded.invalidFileCount > 0) throw incompleteMemoryLookupError();
+  const known = new Set(loaded.entries.map(entry => entry.memory.id));
+  const missing = ids.filter(id => !known.has(id));
+  if (missing.length > 0) {
+    throw new Error(`Memory ${missing.join(', ')} was not found in the ${scope} scope, so it cannot be corrected.`);
+  }
+}
+
 function normalizeSaveInput(input, options) {
+  const corrects = input.corrects || [];
+  const withCorrections = (values, added) => Array.from(new Set([...(values || []), ...added]));
   const now = options.now ? options.now() : new Date().toISOString();
   const id = input.id || (
     options.idFactory ? options.idFactory() : defaultMemoryId(new Date(now))
@@ -308,8 +327,8 @@ function normalizeSaveInput(input, options) {
     status: 'active',
     sourceHarness: input.sourceHarness || 'unknown',
     targetHarnesses: input.targetHarnesses || ['all'],
-    tags: input.tags || [],
-    links: input.links || [],
+    tags: corrects.length > 0 ? withCorrections(input.tags, [CORRECTION_TAG]) : input.tags || [],
+    links: corrects.length > 0 ? withCorrections(input.links, corrects) : input.links || [],
     createdAt: now,
     updatedAt: now,
     body: input.body || '',
@@ -325,6 +344,9 @@ function saveMemory(input, options = {}) {
   }
 
   const root = assertMemoryRootSafe(roots, memory.scope);
+  if (input.corrects && input.corrects.length > 0) {
+    assertCorrectedMemoriesExist(input.corrects, memory.scope, roots);
+  }
   fs.mkdirSync(root, { recursive: true, mode: 0o700 });
   ensureProjectScopeIgnored(roots, memory.scope);
   const directory = path.join(root, `${memory.kind}s`);
@@ -539,48 +561,10 @@ function tokenize(value) {
   return String(value || '').toLowerCase().match(/[\p{L}\p{N}_-]+/gu) || [];
 }
 
-function countOccurrences(haystack, needle) {
-  if (!needle) return 0;
-  let count = 0;
-  let offset = 0;
-  while (count < 8) {
-    const index = haystack.indexOf(needle, offset);
-    if (index < 0) break;
-    count += 1;
-    offset = index + needle.length;
-  }
-  return count;
-}
-
-function scoreMemory(memory, query) {
-  const normalizedQuery = query.toLowerCase();
-  const tokens = Array.from(new Set(tokenize(query)));
-  const title = memory.title.toLowerCase();
-  const body = memory.body.toLowerCase();
-  const tags = memory.tags.map(tag => tag.toLowerCase());
-  const metadata = [
-    memory.kind,
-    memory.scope,
-    memory.sourceHarness,
-    ...memory.targetHarnesses,
-  ].join(' ').toLowerCase();
-
-  const phraseScore = normalizedQuery && title.includes(normalizedQuery)
-    ? 20
-    : normalizedQuery && body.includes(normalizedQuery) ? 5 : 0;
-  return tokens.reduce((score, token) => (
-    score
-      + (title.includes(token) ? 8 : 0)
-      + (tags.includes(token) ? 6 : 0)
-      + (metadata.includes(token) ? 3 : 0)
-      + Math.min(countOccurrences(body, token), 5)
-  ), phraseScore);
-}
-
 function buildExcerpt(body, query, maxChars = 240) {
   const normalized = String(body || '').replace(/\s+/g, ' ').trim();
   if (normalized.length <= maxChars) return normalized;
-  const tokens = tokenize(query);
+  const tokens = questionTerms(query);
   const lower = normalized.toLowerCase();
   const matchIndex = tokens.reduce((best, token) => {
     const index = lower.indexOf(token);
@@ -597,6 +581,17 @@ function summarizeMemory(memory) {
   return Object.fromEntries(
     Object.entries(memory).filter(([key]) => key !== 'body')
   );
+}
+
+/** Read a date as the last moment of that day, so "as of" a day includes it. */
+function parseAsOf(value) {
+  if (value === undefined || value === null) return null;
+  const text = String(value).trim();
+  const instant = new Date(/^\d{4}-\d{2}-\d{2}$/.test(text) ? `${text}T23:59:59.999Z` : text);
+  if (!/^\d{4}-\d{2}-\d{2}(?:T.+)?$/.test(text) || Number.isNaN(instant.getTime())) {
+    throw new Error('asOf must be a date such as 2026-07-26, or an ISO-8601 timestamp.');
+  }
+  return instant.toISOString();
 }
 
 function searchMemories(query, options = {}) {
@@ -621,34 +616,28 @@ function searchMemories(query, options = {}) {
   const targetHarness = options.targetHarness
     ? validateSlug(options.targetHarness, 'target harness')
     : null;
+  const asOf = parseAsOf(options.asOf);
   const limit = Math.max(1, Math.min(Number(options.limit) || 20, MAX_RESULTS));
   const loaded = readMemoryFiles({ ...options, scopes: options.scopes || options.scope });
 
-  const results = loaded.entries
+  const visible = loaded.entries
     .filter(({ memory }) => memory.status === 'active')
-    .filter(({ memory }) => !kinds || kinds.includes(memory.kind))
-    .filter(({ memory }) => !trust || memory.trust === trust)
+    .filter(({ memory }) => !asOf || memory.createdAt <= asOf)
     .filter(({ memory }) => (
       !targetHarness
       || memory.targetHarnesses.includes('all')
       || memory.targetHarnesses.includes(targetHarness)
-    ))
-    .map(entry => ({
-      ...entry,
-      score: normalizedQuery ? scoreMemory(entry.memory, normalizedQuery) : 0,
-      excerpt: buildExcerpt(entry.memory.body, normalizedQuery),
-    }))
-    .filter(result => normalizedQuery.length === 0 || result.score > 0)
-    .sort((left, right) => (
-      right.score - left.score
-      || right.memory.updatedAt.localeCompare(left.memory.updatedAt)
-      || left.memory.id.localeCompare(right.memory.id)
-    ))
+    ));
+  const eligible = visible
+    .filter(({ memory }) => !kinds || kinds.includes(memory.kind))
+    .filter(({ memory }) => !trust || memory.trust === trust);
+  const results = rankEntries(eligible, normalizedQuery, visible)
     .slice(0, limit)
     .map(result => ({
       memory: summarizeMemory(result.memory),
       score: result.score,
-      excerpt: result.excerpt,
+      excerpt: buildExcerpt(result.memory.body, normalizedQuery),
+      ...(result.correctedBy ? { correctedBy: result.correctedBy } : {}),
     }));
 
   return {
@@ -700,8 +689,16 @@ function readMemoryById(id, options = {}) {
   const backlinks = allBacklinks
     .slice(0, MAX_RESULTS)
     .map(summarizeMemory);
+  const corrections = findCorrections(loaded.entries.filter(({ memory }) => (
+    memory.status === 'active' && (
+      !targetHarness
+      || memory.targetHarnesses.includes('all')
+      || memory.targetHarnesses.includes(targetHarness)
+    )
+  )));
   return {
     ...matches[0],
+    correctedBy: (corrections.get(memoryId) || []).map(describeCorrection),
     backlinks,
     backlinksTruncated: allBacklinks.length > backlinks.length,
   };
@@ -801,7 +798,6 @@ module.exports = {
   resolveVaultRoots,
   sameFileIdentity,
   saveMemory,
-  scoreMemory,
   searchMemories,
   serializeMemoryDocument,
   tokenize,

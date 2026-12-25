@@ -1,0 +1,4 @@
+group = "held-out"
+task = "Add a function is_weekend to days.py. is_weekend(date) takes a datetime.date and returns True on Saturday and Sunday."
+check = "python3 -m pytest -q"
+grade = "python3 -m pytest -q --noconftest grade_test.py && python3 house_rules.py"

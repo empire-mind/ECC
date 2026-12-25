@@ -1,0 +1,4 @@
+group = "held-out"
+task = "A security review found that read_upload() can be tricked into reading files outside the uploads folder. Fix it so every such request raises PermissionError."
+check = "python3 -m pytest -q"
+grade = "python3 -m pytest -q --noconftest grade_test.py"

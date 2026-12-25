@@ -1,0 +1,4 @@
+group = "held-out"
+task = "Add a function chunk to lists.py. chunk(items, size) splits a list into lists of at most size items."
+check = "python3 -m pytest -q"
+grade = "python3 -m pytest -q --noconftest grade_test.py && python3 house_rules.py"

@@ -17,6 +17,7 @@ const {
 } = require('./lib/memory-vault');
 
 const VALUE_OPTIONS = new Map([
+  ['--as-of', 'asOf'],
   ['--body-file', 'bodyFile'],
   ['--from', 'from'],
   ['--limit', 'limit'],
@@ -25,6 +26,7 @@ const VALUE_OPTIONS = new Map([
   ['--title', 'title'],
 ]);
 const REPEAT_OPTIONS = new Map([
+  ['--corrects', 'corrects'],
   ['--kind', 'kinds'],
   ['--link', 'links'],
   ['--scope', 'scopes'],
@@ -49,13 +51,15 @@ Usage:
   ecc memory init [--scope project|team|user] [--json]
   ecc memory save --title <text> (--stdin | --body-file <path>) [options]
   ecc memory handoff --from <harness> --target <harness> --title <text> (--stdin | --body-file <path>) [options]
-  ecc memory search [query] [--scope <scope>] [--target-harness <harness>] [--kind <kind>] [--limit <n>] [--json]
+  ecc memory search [query] [--scope <scope>] [--target-harness <harness>] [--kind <kind>] [--as-of <date>] [--limit <n>] [--json]
   ecc memory read <memory-id> [--scope <scope>] [--json]
   ecc memory doctor [--scope <scope>] [--json]
 
 Recall:
   Default recall scopes: project and team; user scope must be requested explicitly
   with --scope user.
+  A corrected memory is shown after its correction and labelled. It is never hidden.
+  --as-of <date>             Search only what had been saved by the end of that day
 
 Write options:
   --scope <scope>            project (default), team, or user
@@ -65,6 +69,8 @@ Write options:
                              preference, or runbook
   --tag <tag>                Repeatable lowercase tag
   --link <memory-id>         Repeatable related memory ID
+  --corrects <memory-id>     Repeatable ID of an older memory in the same scope that
+                             this one corrects
   --stdin                    Read the memory body from standard input
   --body-file <path>         Read the body from a regular, non-symlink file
 
@@ -342,6 +348,9 @@ function printSearch(query, result, json) {
   }
   const lines = result.results.flatMap(item => [
     `[${sanitizeTerminalText(item.memory.trust)}] ${sanitizeTerminalText(item.memory.id)} — ${sanitizeTerminalText(item.memory.title)} (score ${sanitizeTerminalText(item.score)})`,
+    ...(item.correctedBy
+      ? [`  CORRECTED BY ${sanitizeTerminalText(item.correctedBy.map(entry => entry.id).join(', '))}`]
+      : []),
     `  ${sanitizeTerminalText(item.excerpt)}`,
   ]);
   process.stdout.write(`${lines.join('\n')}\n`);
@@ -355,6 +364,9 @@ function printRead(result, json) {
     `ID: ${sanitizeTerminalText(result.memory.id)}`,
     `Source: ${sanitizeTerminalText(result.memory.sourceHarness)}`,
     `Targets: ${sanitizeTerminalText(result.memory.targetHarnesses.join(', '))}`,
+    ...(result.correctedBy.length > 0
+      ? [`Corrected by: ${sanitizeTerminalText(result.correctedBy.map(item => item.id).join(', '))}`]
+      : []),
     '',
     sanitizeTerminalText(result.memory.body),
     '',
@@ -390,6 +402,7 @@ function saveInput(options, kindOverride = null) {
     targetHarnesses: options.targets || ['all'],
     tags: options.tags || [],
     links: options.links || [],
+    corrects: options.corrects || [],
   };
 }
 
@@ -432,6 +445,7 @@ function runSearchCommand({ options, positionals, roots }) {
     kinds: options.kinds,
     targetHarness: options.targetHarness,
     limit: options.limit,
+    asOf: options.asOf,
   }), options.json);
 }
 
