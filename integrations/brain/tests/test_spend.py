@@ -1,12 +1,14 @@
 import json
+import socket
 import subprocess
 import threading
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import httpx2
 import pytest
-from openai import APIStatusError
+from openai import APIConnectionError, APIStatusError
 
 from ecc_brain import cli
 from ecc_brain.budget import BudgetSpentError
@@ -199,3 +201,22 @@ def test_whole_runs_stop_at_the_limit_and_leave_no_key_behind(paid, tmp_path, mo
     assert any(b'"model"' in data for data in files)
     assert not any(FAKE.encode() in data for data in files)
     assert FAKE not in shown.out + shown.err + "".join(commands)
+
+
+def test_a_connection_that_never_opened_is_free(paid, monkeypatch):
+    with socket.socket() as unused:
+        unused.bind(("127.0.0.1", 0))  # not listening, so it refuses
+        monkeypatch.setenv("BRAIN_GATEWAY_URL", f"http://127.0.0.1:{unused.getsockname()[1]}/v1")
+        with pytest.raises(APIConnectionError):
+            model_for("fast").invoke("hi")
+    assert SpendLedger.default().spent() == 0
+
+
+def test_a_request_that_timed_out_after_it_was_sent_stays_charged(paid, monkeypatch):
+    def lost(*_, **__):
+        raise httpx2.ReadTimeout("no answer")
+
+    monkeypatch.setattr(httpx2.Client, "send", lost)
+    with pytest.raises(APIConnectionError):
+        model_for("fast").invoke("hi")
+    assert SpendLedger.default().spent() > 3 * 0.16

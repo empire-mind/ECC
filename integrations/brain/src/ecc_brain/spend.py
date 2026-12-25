@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-import httpx
+import httpx2
 from langchain_openai import ChatOpenAI
 from openai import APIConnectionError, DefaultHttpxClient
 
@@ -123,7 +123,7 @@ class _CountingClient(DefaultHttpxClient):
         super().__init__(**kwargs)
         self._rules, self._ledger = rules, ledger
 
-    def send(self, request: httpx.Request, **kwargs: Any) -> httpx.Response:
+    def send(self, request: httpx2.Request, **kwargs: Any) -> httpx2.Response:
         body = json.loads(request.content)
         output = body.get("max_completion_tokens") or body.get("max_tokens")
         if not output or body.get("stream"):
@@ -131,8 +131,12 @@ class _CountingClient(DefaultHttpxClient):
         # A token is at least one byte, so the size of the request is more than its tokens.
         most = self._rules.cost(len(request.content) + _UNSEEN_INPUT_TOKENS, output)
         call = self._ledger.reserve(most, limit=self._rules.limit)
-        # If this fails or times out the server may still bill it, so the charge stays.
-        response = super().send(request, **kwargs)
+        try:
+            response = super().send(request, **kwargs)
+        except (httpx2.ConnectError, httpx2.ConnectTimeout, httpx2.PoolTimeout):
+            self._ledger.settle(call, 0)  # nothing was sent
+            raise
+        # After any other failure the server may still bill the call, so the charge stays.
         if 400 <= response.status_code < 500:
             self._ledger.settle(call, 0)
         elif response.status_code == 200:

@@ -75,7 +75,7 @@ export BRAIN_PRICE_OUT=10
   a file or type it in a command. It is sent to the model endpoint only.
 - **The limit is one total** for every run by this user on this machine. It does not renew. Each
   request is charged its highest possible cost before it is sent, then corrected from the bill. A
-  retry, a time-out or a crash keeps the full charge, so the real cost can only be lower.
+  failed call, a time-out or a crash keeps the full charge, so the real cost can only be lower.
 - **The total is kept** in `~/.ecc-brain/spend.db`. Deleting that file resets it. Set a limit at the
   provider too, because this one trusts the prices you gave it.
 - **`BRAIN_MODEL_FAST`**, `BRAIN_MODEL_REASON` and `BRAIN_MODEL_LOCAL_PRIVATE` name the model for a
