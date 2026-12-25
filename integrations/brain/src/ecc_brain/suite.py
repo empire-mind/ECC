@@ -136,5 +136,5 @@ def score(results: Sequence[Result]) -> dict[str, float]:
         "cases": len(results),
         "passed": passed,
         "false_passes": sum(r.claimed and not r.passed for r in results),
-        "rate": round(passed / len(results), 3),
+        "rate": round(passed / len(results), 3) if results else 0.0,
     }

@@ -19,6 +19,7 @@ from .review import Reviewer, model_reviewer
 from .runlog import RunLog, summarise
 from .sandbox import GuardedSandbox, SandboxUnavailableError, open_openshell
 from .skills import pick_skills
+from .spend import SpendLedger, SpendLimitError, SpendRules, ended_by_limit
 from .suite import Result, SuiteCase, load_suite, run_case, score
 from .vault import VaultUnavailableError, recall_notes
 from .worker import DEFAULT_SKILLS, deep_agent_worker, escalate
@@ -146,18 +147,44 @@ def _eval(args: argparse.Namespace, lessons: LessonBook) -> int:
     cases = [c for c in load_suite(args.suite) if not args.only or c.name in args.only]
     name = f"eval-{uuid.uuid4().hex[:8]}"
     log = RunLog(args.state / f"{name}.jsonl")
-    results = [_measure(args, case, lessons.recall(case.task), log) for case in cases]
-    report = {"score": score(results), "work": summarise(log.path) if log.path.exists() else {}}
+    results = []
+    for case in cases:
+        result = _measure(args, case, lessons.recall(case.task), log)
+        if ended_by_limit(result.stopped):
+            print(result.stopped, file=sys.stderr)
+            break
+        results.append(result)
+    # A case that ran out of money is not a case the brain got wrong.
+    not_run = [case.name for case in cases[len(results) :]]
+    report = {
+        "score": score(results),
+        "not_run": not_run,
+        "work": summarise(log.path) if log.path.exists() else {},
+    }
     saved = args.state / f"{name}.json"
     saved.write_text(json.dumps(report | {"results": [asdict(r) for r in results]}, indent=2))
     print(json.dumps(report | {"saved": str(saved)}, indent=2))
+    return 1 if not_run else 0
+
+
+def _spend() -> int:
+    rules = SpendRules.from_env()
+    limit = f" of US${rules.limit:.2f}" if rules else "; no limit is set"
+    print(f"US${SpendLedger.default().spent():.2f} used{limit}")
     return 0
 
 
 def _prove(args: argparse.Namespace, lessons: LessonBook) -> int:
     log = RunLog(args.state / f"prove-{args.key}.jsonl")
+
+    def passed(case: SuiteCase, given: list[str]) -> bool:
+        result = _measure(args, case, given, log)
+        if ended_by_limit(result.stopped):
+            raise SpendLimitError(result.stopped)  # half a comparison proves nothing
+        return result.passed
+
     held_out = [
-        Case(c.name, lambda given, c=c: _measure(args, c, given, log).passed)
+        Case(c.name, lambda given, c=c: passed(c, given))
         for c in load_suite(args.suite)
         if c.group == "held-out"
     ]
@@ -207,6 +234,7 @@ def main(argv: list[str] | None = None) -> int:
     prove.add_argument("suite", type=Path)
     prove.add_argument("--trials", type=int, default=2)
     _model_options(prove, attempts=1)
+    commands.add_parser("spend", help="show what paid models have cost so far, across all runs")
     commands.add_parser("lessons", help="list what the brain has learned")
     promote = commands.add_parser("promote", help="switch on a lesson that has been proven")
     promote.add_argument("key")
@@ -229,12 +257,14 @@ def main(argv: list[str] | None = None) -> int:
                 if args.command == "show":
                     print(json.dumps(summarise(args.state / f"{args.run}.jsonl"), indent=2))
                     return 0
+                if args.command == "spend":
+                    return _spend()
                 if args.command == "teach":
                     print(lessons.propose(args.text, source="a person"), "quarantined")
                     return 0
                 if args.command == "promote":
                     lessons.promote(args.key, approved_by=args.by)
-            except (SandboxUnavailableError, NotProvenError) as error:
+            except (SandboxUnavailableError, NotProvenError, SpendLimitError) as error:
                 print(f"{type(error).__name__}: {error}", file=sys.stderr)
                 return 2
         for key, lesson in lessons.keys().items():

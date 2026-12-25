@@ -1,11 +1,14 @@
 import json
 import subprocess
 from contextlib import contextmanager
+from pathlib import Path
 
 import pytest
 
 from ecc_brain import cli
 from ecc_brain.sandbox import GuardedSandbox, SandboxUnavailableError
+from ecc_brain.spend import SpendLedger
+from ecc_brain.suite import Result
 from ecc_brain.vault import VaultUnavailableError
 from fakes import FolderSandbox
 
@@ -191,3 +194,52 @@ def test_run_carries_on_and_says_so_when_the_vault_cannot_be_read(setup, monkeyp
     code = cli.main(["--state", str(state), "run", str(root), "--task", "t", "--check", "true"])
     assert code == 0
     assert "shared memory was not read" in capsys.readouterr().err
+
+
+def test_a_measurement_ends_at_the_spending_limit_and_says_what_was_left(
+    tmp_path, monkeypatch, capsys
+):
+    stopped = "spending limit reached"
+    ran = []
+
+    def measure(_args, case, _given, _log):
+        ran.append(case.name)
+        why = stopped if len(ran) == 2 else ""
+        return Result(case.name, "held-out", not why, True, 1, 1.0, stopped=why)
+
+    monkeypatch.setattr(cli, "_measure", measure)
+    suite = Path(__file__).resolve().parents[1] / "suites" / "core"
+    code = cli.main(["--state", str(tmp_path), "eval", str(suite)])
+    out = json.loads(capsys.readouterr().out)
+    assert (code, len(ran), out["score"]["cases"], len(out["not_run"])) == (1, 2, 1, 7)
+
+
+def test_spend_shows_what_was_used(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("BRAIN_SPEND_LIMIT_USD", raising=False)
+    SpendLedger.default().reserve(0.25, limit=1)
+    assert cli.main(["--state", str(tmp_path), "spend"]) == 0
+    assert "US$0.25" in capsys.readouterr().out
+
+
+def test_a_lesson_is_not_judged_on_cases_the_spending_limit_cut_short(
+    setup, suite, monkeypatch, capsys
+):
+    _, state = setup
+    assert cli.main(["--state", str(state), "teach", "Be brief."]) == 0
+    key = capsys.readouterr().out.split()[0]
+    monkeypatch.setattr(
+        cli,
+        "_measure",
+        lambda _a, case, *_: Result(case.name, "held-out", False, False, 1, 1.0, "spending limit"),
+    )
+    assert cli.main(["--state", str(state), "prove", key, str(suite)]) == 2
+    assert "spending limit" in capsys.readouterr().err
+
+
+def test_a_limit_too_small_for_one_case_still_gives_a_report(setup, suite, monkeypatch, capsys):
+    _, state = setup
+    broke = Result("x", "held-out", False, False, 1, 1.0, "spending limit")
+    monkeypatch.setattr(cli, "_measure", lambda *_: broke)
+    assert cli.main(["--state", str(state), "eval", str(suite)]) == 1
+    assert json.loads(capsys.readouterr().out)["score"]["cases"] == 0

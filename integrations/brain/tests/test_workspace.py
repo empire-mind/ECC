@@ -91,3 +91,16 @@ def test_a_key_written_by_the_agent_does_not_leave(tmp_path):
     (inside / "a.py").write_text("KEY = 'ghp_" + "a1B2" * 9 + "'\n")
     with pytest.raises(KeyInChangesError):
         space.collect_patch(box)
+
+
+def test_git_is_not_given_the_model_key(tmp_path, monkeypatch):
+    monkeypatch.setenv("BRAIN_GATEWAY_KEY", "do-not-share-me")
+    given = {}
+
+    def run(*_, env=None, **__):
+        given.update(env or {"BRAIN_GATEWAY_KEY": "inherited"})
+        return subprocess.CompletedProcess([], 0, "", "")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    Workspace.from_folder(tmp_path)
+    assert given["PATH"] and "BRAIN_GATEWAY_KEY" not in given

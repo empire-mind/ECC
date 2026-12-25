@@ -9,7 +9,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
-from .redact import has_key
+from .redact import env_for_children, has_key
 from .sandbox import GuardedSandbox
 
 _KEY_FILE = re.compile(
@@ -38,7 +38,7 @@ class Workspace:
         """Take the files git knows about or would add, minus anything that looks like a key."""
         listed = subprocess.run(  # noqa: S603
             ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"],  # noqa: S607
-            cwd=root, check=True, capture_output=True, text=True,
+            cwd=root, env=env_for_children(), check=True, capture_output=True, text=True,
         ).stdout.split("\0")  # fmt: skip
         space = cls({}, inside)
         for name in filter(None, listed):

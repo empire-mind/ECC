@@ -4,7 +4,7 @@ import json
 import subprocess  # noqa: S404 - one fixed command on the host
 from pathlib import Path
 
-from .redact import redact
+from .redact import env_for_children, redact
 
 _QUERY_LIMIT = 500
 
@@ -22,7 +22,13 @@ def recall_notes(task: str, project: Path, ecc_root: Path, *, limit: int = 5) ->
     ]  # fmt: skip
     try:
         done = subprocess.run(  # noqa: S603
-            command, cwd=project, capture_output=True, text=True, timeout=30, check=True
+            command,
+            cwd=project,
+            env=env_for_children(),
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=True,
         )
         found = json.loads(done.stdout)["results"]
     except (OSError, subprocess.SubprocessError, ValueError, KeyError) as error:

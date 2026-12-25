@@ -52,3 +52,16 @@ def test_a_task_that_starts_with_a_dash_is_not_an_option(project):
 def test_a_missing_vault_command_is_reported(project, tmp_path):
     with pytest.raises(VaultUnavailableError):
         recall_notes("page numbers", project, tmp_path)
+
+
+def test_the_model_key_is_not_passed_to_the_vault_program(project, monkeypatch):
+    monkeypatch.setenv("BRAIN_GATEWAY_KEY", "do-not-share-me")
+    given = {}
+
+    def run(*_, env=None, **__):
+        given.update(env or {"BRAIN_GATEWAY_KEY": "inherited"})
+        return subprocess.CompletedProcess([], 0, '{"results": []}', "")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    recall_notes("t", project, ECC)
+    assert given["HOME"] and "BRAIN_GATEWAY_KEY" not in given

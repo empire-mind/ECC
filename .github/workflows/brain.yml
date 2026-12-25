@@ -42,24 +42,6 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Memory recall
-        run: |
-          node tests/lib/memory-vault.test.js
-          node tests/lib/memory-recall.test.js
-          node tests/lib/memory-recall-benchmark.js
-
-      # The runner's own Python is new enough, so no extra action is needed.
-      - name: Install the brain
-        working-directory: integrations/brain
-        run: |
-          python3 -m venv "$RUNNER_TEMP/venv"
-          "$RUNNER_TEMP/venv/bin/pip" install --quiet -e '.[dev]'
-
-      # The live sandbox tests skip themselves without a gateway.
-      - name: Lint and test the brain
-        working-directory: integrations/brain
-        run: |
-          export PATH="$RUNNER_TEMP/venv/bin:$PATH"
-          ruff check .
-          ruff format --check .
-          python -m pytest -q
+      # The same script runs on a developer's own machine. The live sandbox tests skip themselves.
+      - name: Check
+        run: sh integrations/brain/check.sh

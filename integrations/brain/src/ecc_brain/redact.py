@@ -86,3 +86,8 @@ def redact_tree(value: Any) -> Any:
     if isinstance(value, BaseException):
         return redact(repr(value))
     return value
+
+
+def env_for_children() -> dict[str, str]:
+    """The environment for a program the brain starts. The model key is for the brain alone."""
+    return {name: value for name, value in os.environ.items() if name != "BRAIN_GATEWAY_KEY"}

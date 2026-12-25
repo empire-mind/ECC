@@ -54,17 +54,39 @@ ecc-brain run ~/my-project \
   --protect test_prices.py
 ```
 
-If the model endpoint needs a key, put it in `BRAIN_GATEWAY_KEY` from your password manager at run
-time, for example with `op run`. Do not write it to a file.
-
 The endpoint must serve the role names `fast`, `reason` or `local-private` as models. The brain sends
 no temperature unless you set `BRAIN_TEMPERATURE`, because some hosted models refuse one.
+
+### Use a paid model
+
+A model on another machine is refused until you set a spending limit in US dollars, and the price of
+a million tokens in and out. This example uses Claude Sonnet 5.6 at its
+[listed price](https://platform.claude.com/docs/en/about-claude/pricing), so check the price first:
+
+```bash
+export BRAIN_GATEWAY_URL=https://api.anthropic.com/v1
+export BRAIN_MODEL_FAST=claude-sonnet-5-6
+export BRAIN_SPEND_LIMIT_USD=10
+export BRAIN_PRICE_IN=2
+export BRAIN_PRICE_OUT=10
+```
+
+- **The key** goes in `BRAIN_GATEWAY_KEY`, from your password manager at run time. Do not write it to
+  a file or type it in a command. It is sent to the model endpoint only.
+- **The limit is one total** for every run by this user on this machine. It does not renew. Each
+  request is charged its highest possible cost before it is sent, then corrected from the bill. A
+  retry, a time-out or a crash keeps the full charge, so the real cost can only be lower.
+- **The total is kept** in `~/.ecc-brain/spend.db`. Deleting that file resets it. Set a limit at the
+  provider too, because this one trusts the prices you gave it.
+- **`BRAIN_MODEL_FAST`**, `BRAIN_MODEL_REASON` and `BRAIN_MODEL_LOCAL_PRIVATE` name the model for a
+  role when the endpoint does not know roles. The prices apply to every role, so use the dearest.
 
 | Command | What it does |
 |---|---|
 | `ecc-brain run <project> --resume <run>` | Carry on after a crash, in a new sandbox if needed |
 | `ecc-brain show <run>` | Add up model calls, tokens, time, commands and refusals |
 | `ecc-brain eval suites/core` | Score the brain on graded tasks |
+| `ecc-brain spend` | Show what paid models have cost, across all runs |
 | `ecc-brain lessons` | List what it has learned |
 | `ecc-brain prove <key> suites/house-rules` | Test a lesson with and without it, on held-out tasks |
 | `ecc-brain promote <key> --by <name>` | Switch on a proven lesson |
@@ -83,7 +105,7 @@ offered unless you name some with `--skill`.
 | Keys in gateway logs | A command that contains a key is refused. OpenShell (0.1.9 to 0.1.15) logs a preview of each command at `info` level, so also run the gateway with `--log-level warn` |
 | Usage data sent to NVIDIA | OpenShell sends anonymous telemetry unless `OPENSHELL_TELEMETRY_ENABLED=false` |
 | Planted notes or files | They reach the agent as unproven text, and the sandbox limits what it can do with them |
-| Runaway cost | Token and time limits end the run and keep the work done so far |
+| Runaway cost | Token and time limits end the run and keep the work done so far. Paid models also have one spending limit across all runs |
 | Force push | Refused by the guard. The sandbox also has no git credentials and no network |
 | Push, publish, deploy | Never run. Approved ones are returned for you to run |
 | No sandbox | The run stops. It never falls back to your own shell |
@@ -97,6 +119,10 @@ Limits you should know about:
 - The patch is text only. Binary changes stop the run with an error.
 
 ## Tests
+
+`./check.sh` runs every check for the brain and the memory vault, on the last commit, in a throwaway
+copy. CI runs the same script. It is written for Linux and macOS, and tested on Linux so far. For one
+part at a time:
 
 ```bash
 python -m pytest                 # no network, model or gateway needed

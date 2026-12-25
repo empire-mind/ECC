@@ -227,7 +227,11 @@ def build_brain(
 
     def learn(state: BrainState) -> BrainState:
         if reflect and (state["attempts"] > 1 or state["status"] == "failed"):
-            if text := reflect(state).strip():
+            try:
+                text = reflect(state).strip()
+            except BudgetSpentError:
+                return {}  # the work matters more than the lesson
+            if text:
                 lessons.propose(text, source=state["task"][:200])
         return {}
 

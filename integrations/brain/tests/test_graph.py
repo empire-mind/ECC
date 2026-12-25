@@ -372,3 +372,14 @@ def test_an_attempt_that_never_finished_is_not_called_done(world):
     with open_checkpoints(world.database) as saver:
         out = world.brain(worker, saver).invoke({"task": "t", "check": "true"}, RUN)
     assert "before it finished" in out["doubts"]
+
+
+def test_no_money_left_for_a_lesson_does_not_lose_the_work(world):
+    def reflect(_state):
+        raise BudgetSpentError("spending limit")
+
+    with open_checkpoints(world.database) as saver:
+        out = world.brain(lambda o: "tried", saver, reflect=reflect).invoke(
+            {"task": "t", "check": "false"}, RUN
+        )
+    assert (out["status"], out["attempts"]) == ("failed", 2)
