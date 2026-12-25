@@ -1,0 +1,11 @@
+# What an agent may touch. OpenShell enforces this outside the agent's reach.
+# There are no network rules, so every outbound connection is refused, and no provider is
+# attached, so the sandbox holds no credentials.
+version: 1
+filesystem_policy:
+  include_workdir: true
+  read_only: [/bin, /usr, /lib, /lib64, /etc, /proc, /dev/urandom]
+  read_write: [/sandbox, /tmp, /dev/null]
+landlock:
+  compatibility: hard_requirement
+network_policies: {}
